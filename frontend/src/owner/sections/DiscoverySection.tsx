@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { takeFile, enc, fileToBase64 } from "../../shared/api";
 import { ActionButton } from "../../shared/components/ActionButton";
 import { Button } from "../../shared/components/Button";
@@ -6,19 +6,21 @@ import {
   Badge,
   Card,
   ConfidenceMeter,
+  CopyButton,
   Disclosure,
   EmptyState,
   ErrorNote,
   Skeleton,
   StatusBadge,
 } from "../../shared/components/Display";
-import { CheckboxGroup, FileField, FormError, PasswordField, SelectField, TextField } from "../../shared/components/Field";
+import { Checkbox, CheckboxGroup, FileField, FormError, PasswordField, SelectField, TextArea, TextField } from "../../shared/components/Field";
+import { Dialog } from "../../shared/components/Dialog";
 import { Tabs } from "../../shared/components/Tabs";
 import { useToast } from "../../shared/components/Toaster";
 import { str, useFormSubmit } from "../../shared/components/useFormSubmit";
 import { humanize, plural, splitList } from "../../shared/format";
 import { useResource } from "../../shared/hooks";
-import type { Connector, DiscoveryOverview, Lead, MockEmail } from "../../shared/types";
+import type { AiRun, Connector, DiscoveryOverview, FamilySummary, Lead, LetterDraft, LinkedLead, MockEmail } from "../../shared/types";
 import { api, casePath } from "../api";
 import { useCase } from "../CaseContext";
 
@@ -38,9 +40,24 @@ const HAVE = [
 
 const PRIORITY_TONE: Record<string, "danger" | "warning" | "info"> = { high: "danger", medium: "warning", low: "info" };
 
+/** Request flags for the optional Mistral AI. Ticking the box is the consent. */
+const aiFlags = (ai: boolean) => (ai ? { use_llm: true, consent_to_send_to_mistral: true } : {});
+
+function AiOptIn({ ai, setAi }: { ai: boolean; setAi: (value: boolean) => void }) {
+  return (
+    <Checkbox
+      label="Use Mistral AI for the hard cases (optional)"
+      hint="I consent to send Mistral: items the rules are unsure about, with account numbers, emails and phone numbers hidden; photos and scans of papers, as they are; and for letters and summaries, only institution names and counts. One-time codes, scams, adverts and family photos are never sent. Without this, Trove uses its rules only."
+      checked={ai}
+      onChange={(e) => setAi(e.target.checked)}
+    />
+  );
+}
+
 export function DiscoverySection() {
   const { caseId, version, changed } = useCase();
   const [tab, setTab] = useState<TabKey>("start");
+  const [ai, setAi] = useState(false);
   const overview = useResource((s) => api.get<DiscoveryOverview>(casePath(caseId, "/discovery"), s), [caseId, version]);
 
   /** Most discovery endpoints return the fresh overview; show it immediately and refresh the rest. */
@@ -62,8 +79,8 @@ export function DiscoverySection() {
       onChange={setTab}
       items={[
         { key: "start", label: "1 · What you have", panel: <StartTab data={data} apply={apply} /> },
-        { key: "sources", label: "2 · Add sources", panel: <SourcesTab data={data} apply={apply} goLeads={() => setTab("leads")} /> },
-        { key: "leads", label: "3 · Leads", badge: newLeads || undefined, panel: <LeadsTab leads={data.leads} apply={apply} /> },
+        { key: "sources", label: "2 · Add sources", panel: <SourcesTab data={data} apply={apply} goLeads={() => setTab("leads")} ai={ai} setAi={setAi} /> },
+        { key: "leads", label: "3 · Leads", badge: newLeads || undefined, panel: <LeadsTab leads={data.leads} apply={apply} ai={ai} setAi={setAi} /> },
         { key: "coverage", label: "4 · What's missing", badge: gaps || undefined, panel: <CoverageTab data={data} /> },
       ]}
     />
@@ -130,10 +147,14 @@ function SourcesTab({
   data,
   apply,
   goLeads,
+  ai,
+  setAi,
 }: {
   data: DiscoveryOverview;
   apply: (d: DiscoveryOverview) => void;
   goLeads: () => void;
+  ai: boolean;
+  setAi: (value: boolean) => void;
 }) {
   const { caseId } = useCase();
   const [type, setType] = useState("sms_export");
@@ -141,20 +162,25 @@ function SourcesTab({
 
   const upload = useFormSubmit(async (fd) => {
     const file = takeFile(fd, "file", "File");
-    const body: Record<string, string> = {
+    const body: Record<string, unknown> = {
       source_type: str(fd, "source_type"),
       file_name: file.name,
       content_base64: await fileToBase64(file),
+      ...aiFlags(ai),
     };
     if (body.source_type === "document") body.category = str(fd, "category");
     const next = await api.post<DiscoveryOverview>(casePath(caseId, "/discovery/sources"), body);
     apply(next);
     setType("sms_export");
-    return `Scanned ${plural(next.scan?.items_scanned ?? 0, "item")}, found ${plural(next.scan?.signals_found ?? 0, "signal")}.`;
+    const read = next.ai?.pictures_read ? " The AI read the picture." : "";
+    return `Scanned ${plural(next.scan?.items_scanned ?? 0, "item")}, found ${plural(next.scan?.signals_found ?? 0, "signal")}.${read}`;
   });
 
   return (
     <div className="stack">
+      <Card title="AI help" level={2} description="Trove's rules decide first. The AI only looks again at items the rules are unsure about, reads photos of papers, and names institutions that Trove does not know. Every AI lead quotes its evidence and needs your review.">
+        <AiOptIn ai={ai} setAi={setAi} />
+      </Card>
       <div className="grid grid-2">
         <Card title="Upload an export or document" description={data.privacy}>
           <form className="stack" onSubmit={upload.onSubmit}>
@@ -186,7 +212,13 @@ function SourcesTab({
                 ]}
               />
             )}
-            <FileField label="File" name="file" required accept=".xml,.csv,.txt,.mbox,.eml,.zip,.json,.pdf" hint="Max 5 MB. Scanned on the server; nothing is sent to third parties." />
+            <FileField
+              label="File"
+              name="file"
+              required
+              accept=".xml,.csv,.txt,.mbox,.eml,.zip,.json,.pdf,.png,.jpg,.jpeg"
+              hint="Max 5 MB. Scanned on the server. A photo or scan of a paper (.png, .jpg) needs the AI option above; nothing else leaves the server."
+            />
             <div className="button-row">
               <Button type="submit" variant="primary" busy={upload.busy} busyLabel="Scanning…">
                 Scan source
@@ -219,6 +251,9 @@ function SourcesTab({
         <ImapCard apply={apply} />
         <FolderCard apply={apply} />
       </div>
+      {catalog.data?.connectors.some((c) => c.id === "fake_provider" && c.status === "available") && (
+        <FakeProviderCard apply={apply} ai={ai} />
+      )}
       <MockInboxCard />
       {catalog.data && (
         <Card title="All connectors" level={2} description="Planned connectors need OAuth app registration before they can be enabled.">
@@ -278,6 +313,93 @@ function ImapCard({ apply }: { apply: (d: DiscoveryOverview) => void }) {
           </Button>
         </div>
       </form>
+    </Card>
+  );
+}
+
+const SKIP_REASONS: Record<string, string> = {
+  one_time_code: "one-time codes",
+  suspected_phishing: "suspected phishing",
+  marketing: "marketing",
+  finance_mention_only: "finance talk with no account",
+  personal_or_unrelated: "personal or unrelated",
+  not_opened: "not opened (nothing financial in the header)",
+  media_file: "photos or media (not read)",
+  unreadable: "files that could not be read",
+};
+
+function aiLine(s: NonNullable<DiscoveryOverview["relevance_filter"]>["mail"]) {
+  if (!s) return "";
+  const parts = [
+    s.ai_reviewed ? `looked again at ${plural(s.ai_reviewed, "unsure item")} and kept ${s.ai_kept ?? 0}` : "",
+    s.pictures_read ? `read ${plural(s.pictures_read, "picture")}` : "",
+    s.ai_institutions ? `named ${plural(s.ai_institutions, "new institution")}` : "",
+  ].filter(Boolean);
+  return parts.length ? `AI: ${parts.join(", ")}.` : "";
+}
+
+function FakeProviderCard({ apply, ai }: { apply: (d: DiscoveryOverview) => void; ai: boolean }) {
+  const { caseId } = useCase();
+  const [stats, setStats] = useState<DiscoveryOverview["relevance_filter"]>();
+  const [aiRun, setAiRun] = useState<AiRun>();
+  const form = useFormSubmit(
+    async (fd) => {
+      const next = await api.post<DiscoveryOverview>(casePath(caseId, "/discovery/connectors/fake_provider"), {
+        mailbox: str(fd, "mailbox"),
+        phone: str(fd, "phone"),
+        cloud: str(fd, "cloud"),
+        ...aiFlags(ai),
+      });
+      apply(next);
+      setStats(next.relevance_filter);
+      setAiRun(next.ai);
+      return `Kept ${plural(next.scan?.items_scanned ?? 0, "relevant item")}, ${plural(next.scan?.signals_found ?? 0, "signal")}.`;
+    },
+    { reset: false },
+  );
+  return (
+    <Card
+      title="Fake mail, SMS and cloud provider (development)"
+      description="Asha Rao's fictional inbox, phone and cloud drive: statements, policies and a will (often as PDF attachments) mixed with codes, adverts, a look-alike bank scam, receipts and family mail. Only relevant items are scanned. Run python -m trove_agent fake-provider first, then open http://127.0.0.1:8025/ui to read or add items."
+    >
+      <form className="stack" onSubmit={form.onSubmit} autoComplete="off">
+        <FormError message={form.error} />
+        <div className="form-row">
+          <TextField label="Mailbox" name="mailbox" type="email" optional defaultValue="asha.rao@mail.example" autoComplete="off" />
+          <TextField label="Phone" name="phone" optional defaultValue="+919800000001" autoComplete="off" />
+          <TextField label="Cloud drive" name="cloud" optional defaultValue="asha.rao@mail.example" autoComplete="off" />
+        </div>
+        <div className="button-row">
+          <Button type="submit" variant="primary" busy={form.busy} busyLabel="Scanning…">
+            Scan mail, SMS and cloud
+          </Button>
+        </div>
+      </form>
+      {stats && (
+        <ul className="item-list" aria-label="What the filter kept and skipped">
+          {(["mail", "sms", "cloud"] as const).map((channel) => {
+            const s = stats[channel];
+            if (!s) return null;
+            const skipped = Object.entries(s.skipped)
+              .map(([reason, n]) => `${n} ${SKIP_REASONS[reason] ?? humanize(reason)}`)
+              .join(", ");
+            return (
+              <li key={channel} className="item">
+                <div className="item-head">
+                  <span className="item-title">{{ mail: "Email", sms: "SMS", cloud: "Cloud drive" }[channel]}</span>
+                  <Badge tone="success">{s.relevant} kept</Badge>
+                </div>
+                <p className="item-meta">
+                  {s.listed} listed, {s.opened} opened{s.attachments_read ? `, ${s.attachments_read} attachments read` : ""}, {s.relevant} relevant.
+                </p>
+                {skipped && <p className="item-meta">Skipped: {skipped}.</p>}
+                {aiLine(s) && <p className="item-meta">{aiLine(s)}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {aiRun?.note && <p className="hint">{aiRun.note}</p>}
     </Card>
   );
 }
@@ -405,10 +527,27 @@ function MockInboxCard() {
 }
 
 /* --------------------------------------------------------------- leads */
+/** "LIC ***X512" or "HDFC Bank loan/card ***7712" for a linked lead. */
+function linkName(l: LinkedLead) {
+  const kind = l.asset_type === "liability" ? " loan/card" : "";
+  return `${l.institution ?? "unknown"}${kind}${l.ref ? ` ${l.ref}` : ""}`;
+}
+
 type SortKey = "confidence" | "sources" | "category";
 
-function LeadsTab({ leads, apply }: { leads: Lead[]; apply: (d: DiscoveryOverview) => void }) {
+function LeadsTab({
+  leads,
+  apply,
+  ai,
+  setAi,
+}: {
+  leads: Lead[];
+  apply: (d: DiscoveryOverview) => void;
+  ai: boolean;
+  setAi: (value: boolean) => void;
+}) {
   const { caseId } = useCase();
+  const [letterFor, setLetterFor] = useState<Lead | null>(null);
   const [status, setStatus] = useState("active");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "confidence", desc: true });
@@ -454,93 +593,209 @@ function LeadsTab({ leads, apply }: { leads: Lead[]; apply: (d: DiscoveryOvervie
   if (!leads.length) return <EmptyState title="No leads yet">Add a source in step 2 to find leads.</EmptyState>;
 
   return (
-    <Card title="Leads" description="Promote real ones into the asset register. Leads seen in several sources are more reliable.">
-      <div className="toolbar" role="search" aria-label="Filter leads">
-        <SelectField
-          label="Show"
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          options={[
-            { value: "active", label: "New and promoted" },
-            { value: "new", label: "New only" },
-            { value: "promoted", label: "Promoted" },
-            { value: "dismissed", label: "Dismissed" },
-            { value: "all", label: "All" },
-          ]}
-        />
-        <TextField label="Search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Institution or category" />
-      </div>
-      <p className="muted" aria-live="polite">
-        Showing {plural(rows.length, "lead")} of {leads.length}.
-      </p>
-      <div className="table-wrap">
-        <table>
-          <caption className="sr-only">Discovered leads. Column headers with buttons can be sorted.</caption>
-          <thead>
-            <tr>
-              {header("category", "Category")}
-              <th scope="col">Institution</th>
-              <th scope="col">References</th>
-              {header("sources", "Sources")}
-              {header("confidence", "Confidence")}
-              <th scope="col">Next step</th>
-              <th scope="col">
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((lead) => {
-              const name = `${lead.category_label}${lead.institution ? ` at ${lead.institution}` : ""}`;
-              return (
-                <tr key={lead.id} className={lead.status === "dismissed" ? "dim" : ""}>
-                  <th scope="row">{lead.category_label}</th>
-                  <td>{lead.institution || <span className="muted">Unknown — corroborate</span>}</td>
-                  <td>{lead.masked_refs.length ? lead.masked_refs.join(", ") : "—"}</td>
-                  <td>
-                    {lead.source_count}
-                    <span className="muted"> ({lead.source_types.map(humanize).join(", ")})</span>
-                    {lead.evidence.length > 0 && (
-                      <Disclosure summary="Evidence">
-                        <ul>
-                          {lead.evidence.map((e, i) => (
-                            <li key={i}>{e}</li>
-                          ))}
-                        </ul>
-                      </Disclosure>
-                    )}
-                  </td>
-                  <td>
-                    <ConfidenceMeter value={lead.confidence} />
-                  </td>
-                  <td>{lead.next_step}</td>
-                  <td>
-                    <div className="button-row">
-                      {lead.status === "new" && (
+    <div className="stack">
+      <SummaryCard ai={ai} setAi={setAi} />
+      <Card title="Leads" description="Promote real ones into the asset register. Leads seen in several sources are more reliable. Each account number is its own lead, and 'Paid from' shows which account pays a premium, SIP or EMI. 'Letter' drafts a claim letter that you check and send yourself.">
+        <div className="toolbar" role="search" aria-label="Filter leads">
+          <SelectField
+            label="Show"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            options={[
+              { value: "active", label: "New and promoted" },
+              { value: "new", label: "New only" },
+              { value: "promoted", label: "Promoted" },
+              { value: "dismissed", label: "Dismissed" },
+              { value: "all", label: "All" },
+            ]}
+          />
+          <TextField label="Search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Institution or category" />
+        </div>
+        <p className="muted" aria-live="polite">
+          Showing {plural(rows.length, "lead")} of {leads.length}.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <caption className="sr-only">Discovered leads. Column headers with buttons can be sorted.</caption>
+            <thead>
+              <tr>
+                {header("category", "Category")}
+                <th scope="col">Institution</th>
+                <th scope="col">References</th>
+                {header("sources", "Sources")}
+                {header("confidence", "Confidence")}
+                <th scope="col">Next step</th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((lead) => {
+                const name = `${lead.category_label}${lead.institution ? ` at ${lead.institution}` : ""}`;
+                return (
+                  <tr key={lead.id} className={lead.status === "dismissed" ? "dim" : ""}>
+                    <th scope="row">{lead.category_label}</th>
+                    <td>
+                      {lead.institution || <span className="muted">Unknown — corroborate</span>}
+                      {lead.institution_verified === false && (
                         <>
-                          <ActionButton size="sm" variant="primary" onAction={decide(lead, "promote")} aria-label={`Promote ${name}`}>
-                            Promote
-                          </ActionButton>
-                          <ActionButton size="sm" onAction={decide(lead, "dismiss")} aria-label={`Dismiss ${name}`}>
-                            Dismiss
-                          </ActionButton>
+                          {" "}
+                          <Badge tone="warning" title="Not on Trove's list of institutions. Check that it is real.">
+                            Check it exists
+                          </Badge>
                         </>
                       )}
-                      {lead.status === "dismissed" && (
-                        <ActionButton size="sm" onAction={decide(lead, "reopen")} aria-label={`Reopen ${name}`}>
-                          Reopen
-                        </ActionButton>
+                      {lead.ai_suggested && (
+                        <>
+                          {" "}
+                          <Badge tone="info" title="Some evidence came from the AI second look. Read the quoted evidence.">
+                            AI
+                          </Badge>
+                        </>
                       )}
-                      {lead.status !== "new" && lead.status !== "dismissed" && <StatusBadge status="promoted" />}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      {lead.paid_from && lead.paid_from.length > 0 && (
+                        <p className="item-meta">Paid from {lead.paid_from.map(linkName).join(", ")}</p>
+                      )}
+                      {lead.pays && lead.pays.length > 0 && (
+                        <p className="item-meta">Pays for {lead.pays.map(linkName).join(", ")}</p>
+                      )}
+                    </td>
+                    <td>{lead.masked_refs.length ? lead.masked_refs.join(", ") : "—"}</td>
+                    <td>
+                      {lead.source_count}
+                      <span className="muted"> ({lead.source_types.map(humanize).join(", ")})</span>
+                      {lead.evidence.length > 0 && (
+                        <Disclosure summary="Evidence">
+                          <ul>
+                            {lead.evidence.map((e, i) => (
+                              <li key={i}>{e}</li>
+                            ))}
+                          </ul>
+                        </Disclosure>
+                      )}
+                    </td>
+                    <td>
+                      <ConfidenceMeter value={lead.confidence} />
+                    </td>
+                    <td>{lead.next_step}</td>
+                    <td>
+                      <div className="button-row">
+                        {lead.status === "new" && (
+                          <>
+                            <ActionButton size="sm" variant="primary" onAction={decide(lead, "promote")} aria-label={`Promote ${name}`}>
+                              Promote
+                            </ActionButton>
+                            <ActionButton size="sm" onAction={decide(lead, "dismiss")} aria-label={`Dismiss ${name}`}>
+                              Dismiss
+                            </ActionButton>
+                          </>
+                        )}
+                        {lead.status === "dismissed" && (
+                          <ActionButton size="sm" onAction={decide(lead, "reopen")} aria-label={`Reopen ${name}`}>
+                            Reopen
+                          </ActionButton>
+                        )}
+                        {lead.status !== "new" && lead.status !== "dismissed" && <StatusBadge status="promoted" />}
+                        {lead.status !== "dismissed" && (
+                          <Button size="sm" variant="ghost" onClick={() => setLetterFor(lead)} aria-label={`Draft a claim letter for ${name}`}>
+                            Letter
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      <LetterDialog lead={letterFor} ai={ai} onClose={() => setLetterFor(null)} />
+    </div>
+  );
+}
+
+function SummaryCard({ ai, setAi }: { ai: boolean; setAi: (value: boolean) => void }) {
+  const { caseId } = useCase();
+  const [result, setResult] = useState<FamilySummary | null>(null);
+  const write = async () => {
+    const next = await api.post<FamilySummary>(casePath(caseId, "/discovery/summary"), aiFlags(ai));
+    setResult(next);
+    return next.llm_used ? "Summary written with Mistral." : "Summary written by Trove (no AI).";
+  };
+  return (
+    <Card title="Summary for the family" description="A short, plain update that you can share with relatives. Read it before you share it.">
+      <AiOptIn ai={ai} setAi={setAi} />
+      <div className="button-row">
+        <ActionButton variant="primary" onAction={write}>
+          Write summary
+        </ActionButton>
       </div>
+      {result && (
+        <div className="stack" style={{ marginTop: "0.75rem" }}>
+          <p className="msg">{result.summary}</p>
+          <div className="button-row">
+            <CopyButton text={result.summary} label="Copy summary" />
+          </div>
+          {result.note && <p className="hint">{result.note}</p>}
+          <p className="hint">{result.llm_used ? "Written by Mistral from counts and institution names only. " : ""}{result.disclaimer}</p>
+        </div>
+      )}
     </Card>
+  );
+}
+
+function LetterDialog({ lead, ai, onClose }: { lead: Lead | null; ai: boolean; onClose: () => void }) {
+  const { caseId } = useCase();
+  const [draft, setDraft] = useState<LetterDraft | null>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lead) return;
+    let live = true;
+    setDraft(null);
+    setError(null);
+    api
+      .post<LetterDraft>(casePath(caseId, "/letters"), { lead_id: lead.id, ...aiFlags(ai) })
+      .then((d) => {
+        if (!live) return;
+        setDraft(d);
+        setText(d.letter);
+      })
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [lead, caseId, ai]);
+
+  return (
+    <Dialog
+      open={lead !== null}
+      onClose={onClose}
+      size="lg"
+      title={`Claim letter${lead?.institution ? ` for ${lead.institution}` : ""}`}
+      description="A first draft. Edit it, fill in the parts in [BRACKETS], and send it yourself. Trove never sends letters."
+    >
+      {error && <ErrorNote message={error} />}
+      {!draft && !error && <Skeleton lines={8} label="Writing the letter" />}
+      {draft && (
+        <div className="stack">
+          {draft.warning && <p className="hint"><Badge tone="warning">Check first</Badge> {draft.warning}</p>}
+          <TextArea label="Letter" rows={18} value={text} onChange={(e) => setText(e.target.value)} />
+          {draft.placeholders.length > 0 && <p className="hint">Fill in: {draft.placeholders.join(", ")}</p>}
+          <div className="button-row">
+            <CopyButton text={text} label="Copy letter" />
+          </div>
+          {draft.note && <p className="hint">{draft.note}</p>}
+          <p className="hint">
+            {draft.llm_used ? "Drafted by Mistral from the institution, the type of holding and the country rules only; names were filled in by Trove. " : "Drafted from Trove's template. "}
+            {draft.disclaimer}
+          </p>
+        </div>
+      )}
+    </Dialog>
   );
 }
 

@@ -22,6 +22,7 @@ from urllib.parse import quote, urlparse
 from trove_agent import config
 from trove_agent.core import jurisdictions
 from trove_agent.agents.assistant import SkillAssistant
+from trove_agent.agents.writer import Writer
 from trove_agent.discovery.bootstrap import DiscoveryBootstrap
 from trove_agent.discovery.connectors import ConnectorHub
 from trove_agent.services.graph import KnowledgeGraph
@@ -90,6 +91,7 @@ def make_server(host: str, port: int, database_path: str,
     reviewers = ReviewerService(service, legacy)
     graph = KnowledgeGraph(service)
     connectors = ConnectorHub(service, discovery)
+    writer = Writer(service, legacy, discovery)
     secure = "; Secure" if settings.secure_cookies else ""
 
     def cookie(name: str, token: str | None, max_age: int) -> dict[str, str]:
@@ -287,6 +289,8 @@ def make_server(host: str, port: int, database_path: str,
                 self._send(200, discovery.update_lead(case_id, sub[1], self._body()))
             elif len(sub) == 2 and sub[0] == "connectors" and method == "POST":
                 self._send(200, connectors.run(case_id, sub[1], self._body()))
+            elif sub == ["summary"] and method == "POST":
+                self._send(200, writer.summary(case_id, self._body()))
             else:
                 self._send(404, {"error": "Route not found"})
 
@@ -368,6 +372,8 @@ def make_server(host: str, port: int, database_path: str,
                             "documents": "POST/GET /cases/{id}/documents",
                             "relationships": "GET /cases/{id}/relationships",
                             "claims": "GET/POST /cases/{id}/claims",
+                            "claim_letter": "POST /cases/{id}/letters (draft; local unless use_llm + consent)",
+                            "family_summary": "POST /cases/{id}/discovery/summary",
                         },
                     },
                 )
@@ -489,6 +495,9 @@ def make_server(host: str, port: int, database_path: str,
                     self._send(200, service.sync_mock_email(case_id, data))
                 else:
                     self._send(404, {"error": "Route not found"})
+                return
+            if resource == "letters" and method == "POST" and len(parts) == 3:
+                self._send(200, writer.letter(case_id, self._body()))
                 return
             if resource == "assistant" and method == "POST" and len(parts) == 3:
                 self._send(200, assistant.ask(case_id, self._body()))

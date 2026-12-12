@@ -27,6 +27,9 @@ def main() -> None:
     sub.add_parser("check", help="Validate configuration and connectivity")
     demo = sub.add_parser("demo", help="Create the sample 'Rao family' use case for live testing (dev only)")
     demo.add_argument("--reset", action="store_true", help="Delete the demo database and files first")
+    fake = sub.add_parser("fake-provider",
+                          help="Serve a fictional mixed mail + SMS inbox as an HTTP API (dev only)")
+    fake.add_argument("--fake-port", type=int, default=8025, help="Port (default 8025)")
     totp = sub.add_parser("totp", help="Print the current authenticator code for a setup key (testing aid)")
     totp.add_argument("secret")
     args = parser.parse_args()
@@ -79,6 +82,12 @@ def main() -> None:
 
         print(run_demo(settings.database_url, reset=args.reset))
         print(f"(This guide was also saved next to the database as *-logins.txt)")
+    elif command == "fake-provider":
+        from trove_agent.discovery.fake_provider import run as run_fake_provider
+
+        if settings.production:
+            raise SystemExit("The fake provider is a development fixture; not available in production")
+        run_fake_provider("127.0.0.1", args.fake_port)
     elif command == "totp":
         import time
 

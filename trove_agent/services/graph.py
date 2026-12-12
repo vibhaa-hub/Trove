@@ -40,7 +40,7 @@ class KnowledgeGraph:
 
         self.service = service
         LegacyService(service)        # ensures nominee tables exist
-        DiscoveryBootstrap(service)   # ensures discovery tables exist
+        self.discovery = DiscoveryBootstrap(service)   # also ensures discovery tables exist
         with service._connect() as db:
             db.executescript(
                 """
@@ -70,6 +70,7 @@ class KnowledgeGraph:
             )
 
     def build(self, case_id: str) -> dict[str, Any]:
+        links = self.discovery.overview(case_id)["links"]
         nodes: dict[str, dict[str, Any]] = {}
         edges: dict[tuple[str, str, str], dict[str, Any]] = {}
 
@@ -131,9 +132,17 @@ class KnowledgeGraph:
                                    "INSTITUTION", lead["institution"]), "AT")
                 for source_id in json.loads(lead["source_ids_json"]):
                     edge(key, node(f"source:{source_id}", "SOURCE", "discovery source"), "EVIDENCED_BY")
+            lead_nodes = {l["id"]: (f"asset:{l['asset_id']}" if l["asset_id"] else f"lead:{l['id']}")
+                          for l in db.execute("SELECT id, asset_id FROM discovery_leads WHERE case_id = ?",
+                                              (case_id,)).fetchall()}
             for d in db.execute("SELECT id, file_name, category FROM documents WHERE case_id = ?",
                                 (case_id,)).fetchall():
                 node(f"document:{d['id']}", "DOCUMENT", d["category"], file=d["file_name"])
+            # "A pays B": an account that pays a premium, SIP, EMI or contribution
+            for link in links:
+                src, dst = lead_nodes.get(link["from"]["lead_id"]), lead_nodes.get(link["to"]["lead_id"])
+                if src in nodes and dst in nodes:
+                    edge(src, dst, "PAYS", mentions=link["mentions"])
             claims = {(_norm_institution(r["institution"] or "")) for r in db.execute(
                 "SELECT institution FROM claims WHERE case_id = ?", (case_id,)).fetchall()}
             # persist snapshot

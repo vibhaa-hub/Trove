@@ -20,3 +20,6 @@ demo-logins.txt
 e2e-*
 frontend/test-results/
 frontend/playwright-report/
+
+# Claude docs-sync marker (local only)
+.claude/docs-synced

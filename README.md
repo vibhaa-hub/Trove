@@ -1,10 +1,27 @@
 # Trove Agent (local demo)
 
+> **Just want to run it?** Follow [QUICKSTART.md](QUICKSTART.md): setup, demo logins and the fake mail, SMS and cloud scan.
+> The rest of this file is reference detail.
+
 Trove is a local Python prototype of the Plan and Discovery workflows described
 in `Trove.txt`. It has a browser workspace, a Mistral case assistant (optional),
 an encrypted local document vault, post-death human-review gates, beneficiary
 and relationship records, and a claims tracker. The email connector generates
 fictional per-case messages and never connects to a real mailbox.
+
+## Documentation
+
+| Document | Link |
+|---|---|
+| Trove architecture and system design | https://claude.ai/artifact/RVqhPmQCGUrnkXX8ZHAcJG |
+| How to operate Trove | https://claude.ai/artifact/33k9fYwrAzsgXGe5iasgoD |
+| Trove privacy and data handling | https://claude.ai/artifact/16MJZG41KpDaESFzbmnvQR |
+| Trove testing and accuracy | https://claude.ai/artifact/JqGstQPTbZMGrmZh7Uc1gj |
+| Trove security and secrets | https://claude.ai/artifact/NrnaUEZXN62o2n5Hjw1QGW |
+| Trove API reference | https://claude.ai/artifact/J3DfEj5wwMCv8J7KFaHfHA |
+| Trove decision log | https://claude.ai/artifact/DaT6nF9S2btcnKL7FDsKXf |
+
+[docs/README.md](docs/README.md) says who each document is for.
 
 ## Project structure
 
@@ -34,7 +51,12 @@ Trove/
 │   │
 │   ├── discovery/               BACKEND – Discovery mode
 │   │   ├── bootstrap.py         Turns SMS / email / cloud / documents into asset leads
-│   │   ├── connectors.py        IMAP mailbox and folder/USB connectors
+│   │   ├── connectors.py        IMAP mailbox, folder/USB and fake-provider connectors
+│   │   ├── relevance.py         Keeps only messages that show a real holding (drops OTPs, ads, scams)
+│   │   ├── fake_provider.py     Fictional mail, SMS and cloud drive: HTTP API + /ui page (dev only)
+│   │   ├── fake_provider_data.py  The story: Asha Rao's mail, SMS and drive (assets + noise)
+│   │   ├── fake_docs.py         Generates specimen PDFs, PNGs and HTML email (no extra packages)
+│   │   ├── ai_review.py         Optional AI second look: unsure items, unknown institutions, photos
 │   │   └── mock_email.py        Fictional demo inbox
 │   │
 │   ├── agents/                  AI – code
@@ -43,7 +65,9 @@ Trove/
 │   │   ├── rag.py               Knowledge search over skills/ and knowledge/
 │   │   ├── encoders.py          Local encoder model (embeddings, zero-shot classification)
 │   │   ├── rules.py             Rule-based document agent and workflow gates
-│   │   └── llm.py               Optional Mistral integrations
+│   │   ├── llm.py               Optional Mistral integrations
+│   │   ├── llm_tasks.py         Redaction plus checked Mistral tasks (leads, pictures, letters, summaries)
+│   │   └── writer.py            Claim-letter drafts and family summaries (template or Mistral)
 │   │
 │   ├── skills/                  AI – instructions (Markdown, no code)
 │   │   └── <skill-name>/SKILL.md (+ reference/*.md)
@@ -214,6 +238,22 @@ Mistral (a generative LLM) is used only when a user ticks consent. Set
 `TROVE_ENCODER=hashing` for a no-download fallback. The Docker image builds the
 model and the RAG index in at build time.
 
+### Where the LLM helps (all optional, all behind the consent box)
+
+The rules decide first. Mistral is asked only for the hard cases, and every
+answer is checked before Trove uses it:
+
+| Feature | What is sent | Check on the answer |
+|---|---|---|
+| **Second look at unsure items** (discovery scans) | Only items the rules rejected for "no ownership words" or "unrelated" that still contain a money word. Numbers, emails, phone numbers and the person's name are hidden first. OTPs, phishing, adverts, unopened mail and plain chat are never sent | A lead counts only if its quote is really in the text |
+| **Institutions not on Trove's list** (chit funds, co-operative banks, lenders) | The same redacted text, for kept items where the rules know no institution | The name must be in the text. The lead gets a **Check it exists** badge and stays at 50 % confidence or less until another source confirms it |
+| **Photos and scans** (passbooks, key tags, papers) | The picture itself, only for pictures attached to an opened email, drive pictures with a telling name (scan, passbook, receipt...), or a photo you upload as a document | The text goes through the same rules as any document |
+| **Claim letters** (`POST /cases/{id}/letters`) | Institution, type of holding, masked reference, country rules. Never names or dates | Trove fills in `[DECEASED NAME]` and the date of death locally. Without the AI, a template is used |
+| **Family summary** (`POST /cases/{id}/discovery/summary`) | Counts, institution names, gaps and next steps | Without the AI, Trove writes a plain summary itself |
+
+Each AI call is written to the audit log (provider and counts, never the text).
+`MISTRAL_VISION_MODEL` sets the model for pictures (default `mistral-small-latest`).
+
 ## Country rules (India, UK, US, EU, other)
 
 Pick the country when you start a case (plus an optional state or region). The country drives:
@@ -256,7 +296,75 @@ It flags:
 | **IMAP** (Gmail, Outlook.com, Yahoo, iCloud, Zoho, any IMAPS server) | Working. Read-only folder, `BODY.PEEK` (nothing marked as read). Headers are checked first, so only finance-looking messages are downloaded. The app password is used once and never stored |
 | **Folder / USB / NAS** | Working. Only under `TROVE_IMPORT_ROOT` (mounted read-only). Path traversal and symlinks are blocked |
 | Uploads: mbox/eml, SMS XML/CSV, cloud ZIP, documents | Working (see Discovery mode) |
+| **Fake mail + SMS + cloud provider** | Development only. See below |
 | Gmail API, Microsoft Graph (Outlook/OneDrive), Google Drive, Dropbox | Planned. Each needs an OAuth client you register; they use the same `scan()` interface |
+
+### Fake mail + SMS + cloud provider (development)
+
+A separate local API that plays a mail provider, an SMS store and a cloud
+drive for one fictional person, Asha Rao (`asha.rao@mail.example`,
+`+919800000001`), whose family is looking for her assets. The story lives in
+`discovery/fake_provider_data.py`: about ten assets (HDFC Bank savings, LIC
+policy, mutual funds via CAMS, Zerodha demat, EPF, NPS, an SBI home loan on a
+Whitefield plot, an ICICI FD, Star Health, CoinDCX, a will) each appear across
+channels and point at each other: the bank statement lists the LIC premium,
+SIP, EMI and NPS debits. Emails are HTML with real PDF attachments (often the
+only place the account number appears); the drive holds PDFs, photos and
+notes. Around them is realistic noise: OTPs, a look-alike bank KYC phishing
+mail, a tax-refund scam, loan and insurance adverts, a job alert naming a
+broker, receipts, bills, newsletters and family mail. 28 emails, 27 SMS and
+21 files; the rules keep 36. Three more items need the optional AI: a family
+email about a chit fund and a gold loan, the chit fund's SMS, and a phone photo
+of a passbook page (with the AI, 39 are kept). Every document says SPECIMEN; `fake_docs.py`
+generates the PDFs and images with no extra packages.
+
+```powershell
+python -m trove_agent fake-provider          # terminal 1: http://127.0.0.1:8025/ui
+python -m trove_agent                        # terminal 2: Trove
+```
+
+Open **http://127.0.0.1:8025/ui** to browse the mailbox, SMS and cloud drive
+and to add or delete your own items. Added items are saved in
+`.trove-local/fake-provider-added.json` (override with
+`TROVE_FAKE_PROVIDER_DATA`); built-in items cannot be deleted.
+
+In a Discovery case, open **Discovery → 2 · Add sources → Fake mail, SMS and
+cloud provider** and scan. Email headers (sender, subject, attachment names)
+are screened first and personal mail is never opened; opened emails have their
+PDF attachments read. Drive photos are skipped; PDFs and notes are read. Every
+item then goes through `discovery/relevance.py` (a will is always kept), and
+only relevant ones reach the lead pipeline. The card shows how many were kept and why the rest were
+skipped. Tick **Use Mistral AI for the hard cases** to add the AI second look
+(see "Where the LLM helps").
+
+### How leads are linked across mail, SMS and files
+
+Every connector feeds the same lead pipeline (`discovery/bootstrap.py`), which
+links what it finds:
+
+- **One lead per account.** A number is given to the holding it belongs to,
+  using the word in front of it (policy, folio, card, loan, PRAN, UAN, A/c) and
+  the institution on the same line. Two numbers at one bank are two leads (a
+  savings account and an FD). A mention without a number joins the first lead
+  of that institution. An unnamed lead joins the named lead with the same number.
+- **"Paid from" links.** A debit line (NACH, SI, EMI, SIP, UPI, premium...) on a
+  statement or SMS links the account that pays to the holding it pays for, for
+  example HDFC Bank \*\*\*4821 pays LIC \*\*\*X512. Links are stored in
+  `discovery_links`, shown on each lead ("Paid from", "Pays for"), drawn as
+  `PAYS` edges in the knowledge graph, and used in claim letters and summaries.
+- **Name variants.** Two spellings of an institution that is not on Trove's
+  list become one lead when their core names match ("Sri Lakshmi Chits" and
+  "Sri Lakshmi Chit Fund"), or when they are close and share a number or a
+  source. Names on Trove's list are never merged with each other.
+
+API (paged with `offset`/`limit`, bearer token `TROVE_FAKE_PROVIDER_TOKEN`,
+default `fake-provider-dev-token`):
+`GET /v1/accounts`, `/v1/mail/{address}/messages[/{id}[/attachments/{aid}]]`,
+`/v1/sms/{phone}/messages[/{id}]`, `/v1/cloud/{address}/files[/{id}[/content]]`.
+`POST` JSON to a list address adds an item, `DELETE .../{id}` removes an
+added item, `POST /v1/reset` removes all added items. Point Trove elsewhere
+with `TROVE_FAKE_PROVIDER_URL`. Both the command and the connector refuse to
+run in production.
 
 ## The two modes
 
@@ -344,8 +452,9 @@ MISTRAL_API_KEY=your-new-key
 
 Restart Trove after changing `.env`. Keep the key private; never paste it into
 chat, source code, or screenshots. The assistant only sends a question/minimal
-case summary after you check the explicit consent box. Mock email and document
-analysis use local rules and send no document or email text to Mistral.
+case summary after you check the explicit consent box. Discovery scans, photo
+reading, claim letters and family summaries send redacted text only when the
+**Use Mistral AI** box is ticked; otherwise they use local rules and templates.
 
 ```powershell
 $env:MISTRAL_API_KEY = "your-key"
@@ -414,12 +523,15 @@ require the local owner session. Important endpoints include:
 | `POST` | `/cases/{id}/integrations/mock-email/connect` | Generate a fictional inbox for a `@example.test` address |
 | `POST` | `/cases/{id}/integrations/mock-email/sync` | Analyze selected sample messages locally |
 | `POST` | `/cases/{id}/assistant` | Ask Mistral with explicit consent |
+| `POST` | `/cases/{id}/letters` | Draft a claim letter for a lead or asset (`{"lead_id"}` or `{"asset_id"}`) |
+| `POST` | `/cases/{id}/discovery/summary` | Plain summary of discovery for the family |
 | `GET` | `/cases/{id}/export` | Export case metadata and records as JSON |
 | `DELETE` | `/cases/{id}` | Delete case and associated records (`{"confirmation":"DELETE"}`) |
 
 Other case, asset, beneficiary, workflow, and audit endpoints are listed at
-`/api`. Image OCR, real email and financial institution integrations,
-automated claim filing, legal identity verification, and automatic entity
+`/api`. Add `"use_llm": true, "consent_to_send_to_mistral": true` to a discovery
+scan, letter or summary request to use Mistral. Real email and financial
+institution integrations, automated claim filing, legal identity verification, and automatic entity
 merging are not implemented.
 
 ## Security and compliance status

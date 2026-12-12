@@ -575,7 +575,10 @@ class TroveService:
             "Supported uploads are UTF-8 TXT, EML, CSV, JSON, or text-based PDF"
         )
 
-    def upload_document(self, case_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    def upload_document(self, case_id: str, data: dict[str, Any],
+                        extracted_text: str | None = None) -> dict[str, Any]:
+        """Store a document. ``extracted_text`` is for photos and scans that an AI
+        already read (with consent); other files are read here."""
         from trove_agent.core.vault import LocalVault
 
         file_name = data.get("file_name")
@@ -620,7 +623,10 @@ class TroveService:
             except ValueError as exc:
                 raise ValidationError("date_of_death must be a valid YYYY-MM-DD date") from exc
         mime_type = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
-        text = self._document_text(clean_name, mime_type, content)
+        if extracted_text is not None and mime_type in ("image/png", "image/jpeg"):
+            text = extracted_text[:100_000]
+        else:
+            text = self._document_text(clean_name, mime_type, content)
         document_id = new_id()
         stored_path = self.vault.store(document_id, content)
         created_at = now()

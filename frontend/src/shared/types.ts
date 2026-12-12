@@ -278,6 +278,30 @@ export interface Lead {
   source_types: string[];
   confidence: number;
   next_step: string;
+  /** some evidence came from the optional AI second look */
+  ai_suggested?: boolean;
+  /** false when the institution is not on Trove's list (an AI suggestion to check) */
+  institution_verified?: boolean;
+  /** what this account pays for (premiums, SIPs, EMIs...), found on statements and SMS */
+  pays?: LinkedLead[];
+  /** the account that pays for this holding */
+  paid_from?: LinkedLead[];
+}
+
+export interface LinkedLead {
+  lead_id: string;
+  institution?: string | null;
+  asset_type: string;
+  category_label: string;
+  ref?: string | null;
+}
+
+export interface LeadLink {
+  relation: "pays" | string;
+  from: LinkedLead;
+  to: LinkedLead;
+  evidence: string[];
+  mentions: number;
 }
 
 export interface PlanStep {
@@ -301,9 +325,51 @@ export interface DiscoveryOverview {
   sources: { source_type: string; label: string; items_scanned: number; signals_found: number }[];
   plan: PlanStep[];
   leads: Lead[];
+  links?: LeadLink[];
   coverage: Coverage[];
   access_recovery: { title: string; steps: string[] }[];
   scan?: { items_scanned: number; signals_found: number };
+  relevance_filter?: Partial<Record<"mail" | "sms" | "cloud", RelevanceStats>>;
+  ai?: AiRun;
+}
+
+export interface AiRun {
+  used: boolean;
+  note?: string;
+  calls?: number;
+  errors?: number;
+  pictures_read?: number;
+}
+
+export interface RelevanceStats {
+  listed: number;
+  opened: number;
+  relevant: number;
+  attachments_read?: number;
+  ai_reviewed?: number;
+  ai_kept?: number;
+  ai_institutions?: number;
+  pictures_read?: number;
+  skipped: Record<string, number>;
+}
+
+export interface LetterDraft {
+  letter: string;
+  provider: "template" | "mistral" | string;
+  llm_used: boolean;
+  institution?: string | null;
+  placeholders: string[];
+  disclaimer: string;
+  warning?: string;
+  note?: string;
+}
+
+export interface FamilySummary {
+  summary: string;
+  provider: "local" | "mistral" | string;
+  llm_used: boolean;
+  disclaimer: string;
+  note?: string;
 }
 
 export interface Connector {

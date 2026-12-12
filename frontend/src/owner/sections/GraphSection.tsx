@@ -162,7 +162,7 @@ export function GraphSection() {
                 const a = index.get(e.src)!;
                 const b = index.get(e.dst)!;
                 const hl = selected !== null && (e.src === selected || e.dst === selected);
-                return <line key={`${e.src}-${e.dst}-${e.rel}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className={`graph-edge ${hl ? "hl" : ""}`} />;
+                return <line key={`${e.src}-${e.dst}-${e.rel}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} className={`graph-edge ${hl ? "hl" : ""} ${e.rel === "PAYS" ? "pays" : ""}`} />;
               })}
               {placed.map((n) => {
                 const dim = neighbours !== null && !neighbours.has(n.key);

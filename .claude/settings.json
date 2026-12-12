@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs-sync-check.sh\"",
+            "timeout": 20,
+            "statusMessage": "Checking if docs need an update"
+          }
+        ]
+      }
+    ]
+  }
+}

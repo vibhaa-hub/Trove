@@ -294,7 +294,8 @@ class HttpProductionTests(unittest.TestCase):
         ready = self.call(anon, "GET", "/ready")
         self.assertTrue(ready["ready"])
         catalog = self.call(anon, "GET", "/connectors")["connectors"]
-        self.assertEqual({c["id"] for c in catalog if c["status"] == "available"}, {"imap"})
+        self.assertEqual({c["id"] for c in catalog if c["status"] == "available"},
+                         {"imap", "fake_provider"})  # fake_provider: development only
         countries = self.call(anon, "GET", "/jurisdictions")
         self.assertEqual([c["code"] for c in countries["countries"]], ["IN", "UK", "US", "EU", "OTHER"])
         self.assertEqual(self.call(anon, "GET", "/jurisdictions/uk")["legal_requirements"][0]["key"], "grant")
